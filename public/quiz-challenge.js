@@ -11,7 +11,7 @@ function node(tag,attrs={},children=[]){
  }
  e.append(...children.filter(v=>v!==null&&v!==undefined));return e;
 }
-export function createQuizChallenge({container,questionBank=createDefaultQuestionBank(),onOpenRecord,onProgress,onComplete,hosted=false,onStart,onAnswer,onFinish,onExit,autoStart=false,availableRecordIds=null,resume=null}={}){
+export function createQuizChallenge({container,questionBank=createDefaultQuestionBank(),onOpenRecord,onProgress,onComplete,hosted=false,onStart,onAnswer,onFinish,onExit,autoStart=false,availableRecordIds=null,resume=null,recordMedia=null}={}){
  if(!(container instanceof HTMLElement))throw new Error('需要有效的组件容器');
  let bank=normalizeQuestionBank(questionBank),machine=createChallengeState(bank),destroyed=false,selected=null,editor=null,transitionTimer=null,toastTimer=null,completedNotified=false;
  const uid=`wwq-${++instanceNumber}`,events=new AbortController(),timers=new Set(),urls=new Set();
@@ -21,6 +21,50 @@ export function createQuizChallenge({container,questionBank=createDefaultQuestio
  const later=(fn,ms)=>{const t=setTimeout(()=>{timers.delete(t);if(!destroyed)fn();},ms);timers.add(t);return t;};
  const cancel=t=>{clearTimeout(t);timers.delete(t);};
  const notify=()=>onProgress?.(machine.getState());
+ // —— 题目内嵌媒体：按题取关联档案的图片/视频；双栏（宽屏/横屏）放在题干下方左栏，竖屏放在选项下方。——
+ // 与样式表的分栏断点保持一致：≥900px，或手机横屏区间。
+ const mediaMq=window.matchMedia('(min-width:900px),(min-width:560px) and (max-width:1000px) and (max-height:560px) and (orientation:landscape)');
+ let mediaBox=null,qmainEl=null,qsideEl=null,knowledgeNow=false;
+ function mediaFor(q){
+  if(!recordMedia)return [];
+  const seen=new Set(),out=[];
+  for(const rid of q.source?.recordIds||[]){
+   for(const m of recordMedia[rid]||[]){
+    if(!m?.path||seen.has(m.path))continue;seen.add(m.path);out.push(m);
+    if(out.length>=6)break;
+   }
+   if(out.length>=6)break;
+  }
+  return out;
+ }
+ function buildMedia(items){
+  const box=node('div',{class:'wwq-qmedia'}),view=node('div',{class:'wwq-qmedia-view'});
+  const show=i=>{
+   const m=items[i];view.replaceChildren();
+   if(m.type==='video')view.append(node('video',{src:m.path,controls:'',playsinline:'',preload:'metadata','aria-label':m.label||'题目相关视频'}));
+   else view.append(node('img',{src:m.path,alt:m.label||'题目相关图片',loading:'lazy'}));
+   box.querySelectorAll('[data-media-idx]').forEach(b=>{const on=Number(b.dataset.mediaIdx)===i;b.classList.toggle('is-active',on);b.setAttribute('aria-pressed',String(on));});
+  };
+  box.append(view);
+  if(items.length>1){
+   const thumbs=node('div',{class:'wwq-qmedia-thumbs',role:'group','aria-label':'相关资料切换'});
+   items.forEach((m,i)=>thumbs.append(node('button',{type:'button','data-media-idx':String(i),class:'wwq-qmedia-thumb'+(i===0?' is-active':''),onclick:()=>show(i),'aria-label':(m.type==='video'?'视频':'图片')+' '+(i+1),'aria-pressed':String(i===0)},
+    m.type==='video'?node('span',{class:'wwq-qmedia-thumb-play','aria-hidden':'true',text:'▶'}):node('img',{src:m.path,alt:'',loading:'lazy'}))));
+   box.append(thumbs);
+  }
+  show(0);
+  return box;
+ }
+ function placeMedia(){
+  if(!mediaBox||!qmainEl)return;
+  const target=(mediaMq.matches||knowledgeNow)?qmainEl:qsideEl;
+  // 已在正确位置（本轮刚插入或上次转场无误）时不再移动；旋转屏幕后目标变化才迁移。
+  if(mediaBox.isConnected&&mediaBox.parentElement===target)return;
+  if(target===qmainEl)qmainEl.append(mediaBox);
+  else{const btn=qsideEl.querySelector('.wwq-submit');qsideEl.insertBefore(mediaBox,btn||null);}
+ }
+ mediaMq.addEventListener?.('change',()=>placeMedia());
+ window.addEventListener('resize',()=>placeMedia(),{signal:events.signal});
  function toast(message){cancel(toastTimer);toastBox.textContent=message;toastBox.hidden=false;toastTimer=later(()=>{toastBox.hidden=true;},3500);}
  function button(label,fn,{kind='',disabled=false,...attrs}={}){return node('button',{type:'button',class:`wwq-button ${kind}`,disabled,onclick:fn,...attrs,text:label});}
  const eyebrow=text=>node('p',{class:'wwq-eyebrow',text});
@@ -83,7 +127,7 @@ function render(){
     node('progress',{class:'wwq-progress',max:total,value:s.attempt.answers.length,'aria-label':'本关答题进度'}),
     node('div',{class:'wwq-qbar'},[button('← 退出',home,{kind:'wwq-quiet wwq-exit'}),node('span',{class:'wwq-counter',text:`${index+1} / ${total}`})]));
    const main=node('div',{class:'wwq-qmain'},[node('p',{class:'wwq-eyebrow',text:typeNames[q.type]+(knowledge?' · 阅读即可，不计分':'')}),heading(q.question,'h3')]);
-   const side=node('div',{class:'wwq-qside'});
+   const side=node('div',{class:'wwq-qside'});knowledgeNow=knowledge;qmainEl=main;qsideEl=side;mediaBox=null;
    if(!knowledge){
     const options=node('div',{class:'wwq-options',role:'group','aria-label':'答案选项'});
     q.options.forEach((o,i)=>options.append(button('',()=>select(o.id),{kind:`wwq-option ${selected===o.id?'is-selected':''} ${answered&&o.id===q.answer?'is-correct':''} ${answered&&selected===o.id&&!result.correct?'is-wrong':''}`,disabled:answered,'aria-pressed':String(selected===o.id),'data-option':o.id,'aria-label':`${q.type==='boolean'?o.id:String.fromCharCode(65+i)}. ${o.text}`})));
@@ -110,6 +154,9 @@ function render(){
    }
    side.append(button(answered||knowledge?(index+1===total?'查看本关结果':'下一题'):'确认答案',answered||knowledge?advance:submit,{kind:'wwq-primary wwq-submit',disabled:!answered&&!knowledge&&selected===null,'data-action':'answer'}));
    body.append(node('div',{class:'wwq-qbody'},[main,side]));
+   // 关联档案有可展示的图片/视频才嵌入；没有则保持原布局不变。
+   const media=mediaFor(q);
+   if(media.length){mediaBox=buildMedia(media);placeMedia();}
   }else{
    const complete=s.view==='complete'&&!hosted,passed=s.attempt.passed;
    body.append(node('div',{class:'wwq-result-panel'},[node('div',{class:'wwq-result-mark','aria-hidden':'true',text:complete?'✺':passed?'✳':'↻'}),

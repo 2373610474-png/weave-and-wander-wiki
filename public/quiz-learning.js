@@ -322,6 +322,7 @@ export function createQuizLearning({container,onOpenRecord,storage=localStorage,
     if(available.has(id))onOpenRecord?.(id);
    },
    availableRecordIds:available,
+   recordMedia:bootstrap.recordMedia||null,
    onExit(){clearReturn();home();}
   });
  }
